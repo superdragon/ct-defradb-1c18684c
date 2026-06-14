@@ -1,0 +1,12 @@
+type Book {
+    name: String
+    rating: Float
+    author: Author @primary
+}
+
+type Author {
+    name: String
+    age: Int
+    verified: Boolean
+    published: Book
+}

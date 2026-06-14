@@ -1,0 +1,172 @@
+// Copyright 2026 Democratized Data Foundation
+//
+// This file is part of the DefraDB test suite.
+//
+// The DefraDB test suite is licensed under either:
+//
+//   (1) GNU Affero General Public License v3
+//   (2) Business Source License 1.1
+//
+// See tests/LICENSE for details.
+
+//go:build js
+
+package js
+
+import (
+	"context"
+	"syscall/js"
+
+	"github.com/sourcenetwork/goji"
+
+	"github.com/sourcenetwork/defradb/client"
+	"github.com/sourcenetwork/defradb/client/options"
+	"github.com/sourcenetwork/defradb/internal/utils"
+)
+
+var _ client.Collection = (*Collection)(nil)
+
+type Collection struct {
+	client js.Value
+}
+
+func (c *Collection) Name() string {
+	promise := c.client.Call("name")
+	res, err := goji.Await(goji.PromiseValue(promise))
+	if err != nil {
+		panic(err)
+	}
+	return res[0].String()
+}
+
+func (c *Collection) VersionID() string {
+	promise := c.client.Call("versionID")
+	res, err := goji.Await(goji.PromiseValue(promise))
+	if err != nil {
+		panic(err)
+	}
+	return res[0].String()
+}
+
+func (c *Collection) Version() client.CollectionVersion {
+	promise := c.client.Call("version")
+	res, err := goji.Await(goji.PromiseValue(promise))
+	if err != nil {
+		panic(err)
+	}
+	var out client.CollectionVersion
+	if err := goji.UnmarshalJS(res[0], &out); err != nil {
+		panic(err)
+	}
+	return out
+}
+
+func (c *Collection) CollectionID() string {
+	promise := c.client.Call("collectionID")
+	res, err := goji.Await(goji.PromiseValue(promise))
+	if err != nil {
+		panic(err)
+	}
+	return res[0].String()
+}
+
+func (c *Collection) NewIndex(
+	ctx context.Context,
+	indexDesc client.NewIndexRequest,
+	opts ...options.Enumerable[options.NewCollectionIndexOptions],
+) (client.IndexDescription, error) {
+	opt := utils.NewOptions(opts...)
+	ctx = ctxWithOptIdentity(ctx, opt)
+	indexDescVal, err := goji.MarshalJS(indexDesc)
+	if err != nil {
+		return client.IndexDescription{}, err
+	}
+	res, err := execute(ctx, c.client, "newIndex", indexDescVal)
+	if err != nil {
+		return client.IndexDescription{}, err
+	}
+	var indexDescOut client.IndexDescription
+	if err := goji.UnmarshalJS(res[0], &indexDescOut); err != nil {
+		return client.IndexDescription{}, err
+	}
+	return indexDescOut, nil
+}
+
+func (c *Collection) DeleteIndex(ctx context.Context, indexName string, opts ...options.Enumerable[options.DeleteCollectionIndexOptions]) error {
+	opt := utils.NewOptions(opts...)
+	ctx = ctxWithOptIdentity(ctx, opt)
+	_, err := execute(ctx, c.client, "deleteIndex", indexName)
+	return err
+}
+
+func (c *Collection) ListIndexes(ctx context.Context, opts ...options.Enumerable[options.ListCollectionIndexesOptions]) ([]client.IndexDescription, error) {
+	opt := utils.NewOptions(opts...)
+	ctx = ctxWithOptIdentity(ctx, opt)
+	res, err := execute(ctx, c.client, "listIndexes")
+	if err != nil {
+		return nil, err
+	}
+	var out []client.IndexDescription
+	if err := goji.UnmarshalJS(res[0], &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Collection) NewEncryptedIndex(
+	ctx context.Context,
+	req client.EncryptedIndexDescription,
+	opts ...options.Enumerable[options.NewEncryptedIndexOptions],
+) (client.EncryptedIndexDescription, error) {
+	opt := utils.NewOptions(opts...)
+	if opt != nil {
+		ctx = ctxWithOptIdentity(ctx, opt)
+	}
+	indexDescVal, err := goji.MarshalJS(req)
+	if err != nil {
+		return client.EncryptedIndexDescription{}, err
+	}
+	res, err := execute(ctx, c.client, "newEncryptedIndex", indexDescVal)
+	if err != nil {
+		return client.EncryptedIndexDescription{}, err
+	}
+	var indexDescOut client.EncryptedIndexDescription
+	if err := goji.UnmarshalJS(res[0], &indexDescOut); err != nil {
+		return client.EncryptedIndexDescription{}, err
+	}
+	return indexDescOut, nil
+}
+
+func (c *Collection) ListEncryptedIndexes(ctx context.Context, opts ...options.Enumerable[options.ListCollectionEncryptedIndexesOptions]) ([]client.EncryptedIndexDescription, error) {
+	opt := utils.NewOptions(opts...)
+	ctx = ctxWithOptIdentity(ctx, opt)
+	res, err := execute(ctx, c.client, "listEncryptedIndexes")
+	if err != nil {
+		return nil, err
+	}
+	var out []client.EncryptedIndexDescription
+	if err := goji.UnmarshalJS(res[0], &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Collection) DeleteEncryptedIndex(
+	ctx context.Context,
+	fieldName string,
+	opts ...options.Enumerable[options.DeleteEncryptedIndexOptions],
+) error {
+	opt := utils.NewOptions(opts...)
+	if opt != nil {
+		ctx = ctxWithOptIdentity(ctx, opt)
+	}
+	_, err := execute(ctx, c.client, "deleteEncryptedIndex", fieldName)
+	return err
+}
+
+func (c *Collection) Truncate(ctx context.Context, opts ...options.Enumerable[options.TruncateCollectionOptions]) error {
+	opt := utils.NewOptions(opts...)
+	ctx = ctxWithOptIdentity(ctx, opt)
+	_, err := execute(ctx, c.client, "truncate")
+	return err
+}

@@ -1,0 +1,165 @@
+// Copyright 2026 Democratized Data Foundation
+//
+// This file is part of the DefraDB test suite.
+//
+// The DefraDB test suite is licensed under either:
+//
+//   (1) GNU Affero General Public License v3
+//   (2) Business Source License 1.1
+//
+// See tests/LICENSE for details.
+
+package searchable_encryption
+
+import (
+	"testing"
+
+	"github.com/onsi/gomega"
+
+	"github.com/sourcenetwork/immutable"
+
+	"github.com/sourcenetwork/defradb/tests/action"
+	testUtils "github.com/sourcenetwork/defradb/tests/integration"
+	"github.com/sourcenetwork/defradb/tests/state"
+)
+
+const policy = `
+name: Test Policy
+
+description: A Policy
+
+resources:
+- name: users
+  permissions:
+  - name: read
+    expr: reader + updater + deleter
+  - name: update
+    expr: updater
+  - name: delete
+    expr: deleter
+  - name: nothing
+    doc: |
+      placeholder permission, to show a policy can contain any user defined relation,
+      in addition to the defra required ones
+    expr: dummy
+
+  relations:
+  - name: reader
+    types:
+    - actor
+
+  - name: updater
+    types:
+    - actor
+
+  - name: deleter
+    types:
+    - actor
+
+  - name: admin
+    manages:
+    - reader
+    types:
+    - actor
+
+  - name: dummy
+    types:
+    - actor
+`
+
+func TestDocEncryptionPeer_WithACP_ReplicatorShouldNotHaveAccess(t *testing.T) {
+	test := testUtils.TestCase{
+		KMS: testUtils.KMS{Activated: true},
+		SupportedDocumentACPTypes: immutable.Some(
+			[]state.DocumentACPType{
+				state.LocalDocumentACPType,
+			},
+		),
+		EnableSearchableEncryption: true,
+		Actions: []any{
+			testUtils.RandomNetworkingConfig(),
+			testUtils.RandomNetworkingConfig(),
+			testUtils.AddDACPolicy{
+				Identity: testUtils.NodeIdentity(0),
+				Policy:   policy,
+			},
+			&action.AddCollection{
+				SDL: `
+					type User @policy(
+						id: "{{.Policy0}}",
+						resource: "users"
+					) {
+						name: String
+						age: Int @encryptedIndex
+					}
+				`,
+			},
+			testUtils.AddReplicator{
+				SourceNodeID: 0,
+				TargetNodeID: 1,
+			},
+			&action.AddDoc{
+				Identity: testUtils.NodeIdentity(0),
+				NodeID:   immutable.Some(0),
+				Doc: `{
+					"name":	"John",
+					"age":	21
+				}`,
+				IsDocEncrypted: true,
+			},
+			testUtils.WaitForSESync{},
+			&action.Request{
+				NodeID:   immutable.Some(0),
+				Identity: testUtils.NodeIdentity(0),
+				Request: `
+					query {
+						encrypted_User(filter: {age: {_eq: 21}}) {
+							docIDs
+						}
+					}
+				`,
+				Results: map[string]any{
+					"encrypted_User": []map[string]any{
+						{
+							"docIDs": gomega.ConsistOf(testUtils.DocIDAt(0, 0)),
+						},
+					},
+				},
+			},
+			&action.Request{
+				NodeID:   immutable.Some(1),
+				Identity: testUtils.NodeIdentity(0),
+				Request: `
+					query {
+						User {
+							name
+							age
+						}
+					}
+				`,
+				Results: map[string]any{
+					"User": []map[string]any{},
+				},
+			},
+			&action.Request{
+				NodeID:   immutable.Some(1),
+				Identity: testUtils.NodeIdentity(0),
+				Request: `
+					query {
+						_commits {
+							delta
+						}
+					}
+				`,
+				// this replicator doesn't have access to the document, so it doesn't have the related
+				// commit blocks. Once we introduce a dedicated permission for replication,
+				// this should be updated to return the commits with encrypted deltas.
+				Results: map[string]any{
+					"_commits": []map[string]any{},
+				},
+			},
+		},
+	}
+
+	testUtils.ExecuteTestCase(t, test)
+}

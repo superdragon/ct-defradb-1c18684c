@@ -1,0 +1,56 @@
+// Copyright 2026 Democratized Data Foundation
+//
+// This file is part of the DefraDB test suite.
+//
+// The DefraDB test suite is licensed under either:
+//
+//   (1) GNU Affero General Public License v3
+//   (2) Business Source License 1.1
+//
+// See tests/LICENSE for details.
+
+package encryption
+
+import (
+	"github.com/sourcenetwork/defradb/crypto"
+	"github.com/sourcenetwork/defradb/tests/action"
+)
+
+// we explicitly set LWW CRDT type because we want to test encryption with this specific CRDT type
+// and we don't want to rely on the default behavior
+const userCollection = (`
+	type Users {
+		name: String
+		age: Int @crdt(type: lww)
+		verified: Boolean
+	}
+`)
+
+const (
+	john21Doc = `{
+		"name":	"John",
+		"age":	21
+	}`
+	islam33Doc = `{
+		"name":	"Islam",
+		"age":	33
+	}`
+	john21DocID  = "bae-1084671a-e3fb-5f2e-97a0-eb9d684e9738"
+	islam33DocID = "bae-0ee3406d-fe46-59d2-b2ce-618eeb24158f"
+)
+
+func addUserCollection() *action.AddCollection {
+	return &action.AddCollection{
+		SDL: userCollection,
+	}
+}
+
+// encrypt encrypts the given plain text with a deterministic encryption key.
+// We also want to make sure different keys are generated for different docs and fields
+// and that's why we use the docID and fieldName to generate the key.
+func encrypt(plaintext []byte, docID, fieldName string) []byte {
+	const keyLength = 32
+	const testEncKey = "examplekey1234567890examplekey12"
+	val, _, _ := crypto.EncryptAES(plaintext, []byte(fieldName + docID + testEncKey)[0:keyLength], nil, true)
+	return val
+}

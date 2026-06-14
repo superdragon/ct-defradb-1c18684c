@@ -1,0 +1,232 @@
+# Copyright 2025 Democratized Data Foundation
+#
+# Use of this software is governed by the Business Source License
+# included in the file licenses/BSL.txt.
+#
+# As of the Change Date specified in that file, in accordance with
+# the Business Source License, use of this software will be governed
+# by the Apache License, Version 2.0, included in the file
+# licenses/APL.txt.
+
+name: Release workflow
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'New tag name'
+        required: true
+
+# Cancel the workflow if its in progress when there is a new commit. This will reduce unecessary resource usage.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  packages: write
+  issues: write
+
+jobs:
+  prepare:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout code into the directory
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go environment explicitly
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: 'go.mod'
+          check-latest: true
+          cache: false
+
+      - name: Apply tag
+        run: git tag v${{ github.event.inputs.tag }}
+
+      - name: Build modules
+        run: make deps:modules
+
+      - name: Run command to get SHA environment
+        shell: bash
+        run: echo "sha_short=$(git rev-parse --short HEAD)" >> ${GITHUB_ENV}
+
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser-pro
+          version: 2.6.1
+          args: release --clean --split ${{ env.flags }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GORELEASER_KEY: ${{ secrets.GORELEASER_KEY }}
+
+      - name: Save cache on Linux
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/cache/save@v5
+        with:
+          path: dist/linux_amd64
+          key: linux-${{ env.sha_short }}
+
+      - name: Save cache on MacOS
+        if: matrix.os == 'macos-latest'
+        uses: actions/cache/save@v5
+        with:
+          path: dist/darwin_arm64
+          key: darwin-${{ env.sha_short }}
+
+      - name: Save cache on Windows
+        if: matrix.os == 'windows-latest'
+        uses: actions/cache/save@v5
+        with:
+          path: dist/windows_amd64
+          key: windows-${{ env.sha_short }}
+          enableCrossOsArchive: true
+
+  release:
+    runs-on: ubuntu-latest
+    needs: prepare
+    steps:
+      - name: Checkout code into the directory
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Apply tag
+        run: git tag v${{ github.event.inputs.tag }}
+
+      - name: Setup Go environment explicitly
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: 'go.mod'
+          check-latest: true
+          cache: false
+
+      - name: Run command to get SHA environment
+        shell: bash
+        run: echo "sha_short=$(git rev-parse --short HEAD)" >> ${GITHUB_ENV}
+
+      # Restore the cashes that were prepared for all OS
+      - name: Restore from cache on Linux
+        id: restore-linux
+        uses: actions/cache/restore@v5
+        with:
+          path: dist/linux_amd64
+          key: linux-${{ env.sha_short }}
+          fail-on-cache-miss: true
+
+      - name: Save from cache on MacOS
+        id: restore-macos
+        uses: actions/cache/restore@v5
+        with:
+          path: dist/darwin_arm64
+          key: darwin-${{ env.sha_short }}
+          fail-on-cache-miss: true
+
+      - name: Restore from cache on Windows
+        id: restore-windows
+        uses: actions/cache/restore@v5
+        with:
+          path: dist/windows_amd64
+          key: windows-${{ env.sha_short }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+
+      # Technically the following should never happen as we are using the `fail-on-cache-miss=true`
+      # so it would fail before reaching here, but leaving for now incase the option is removed.
+      - name: Exit if failed to restore cache for any OS
+        if: |
+          steps.restore-linux.outputs.cache-hit != 'true' ||
+          steps.restore-macos.outputs.cache-hit != 'true' ||
+          steps.restore-windows.outputs.cache-hit != 'true'
+        run: exit 1
+
+      - name: Do the release, only if all OS caches were restored
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser-pro
+          version: 2.3.2
+          args: continue --merge
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GORELEASER_KEY: ${{ secrets.GORELEASER_KEY }}
+
+  docker-build-push:
+    name: Build and push Docker image
+    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/\
+      spot=pco/cpu=16+32/family=c6*+c7*/disk=large/extras=s3-cache
+    steps:
+      - name: Enable RunsOn action
+        uses: runs-on/action@v2
+        with:
+          metrics: cpu,network,memory,disk,io
+
+      - name: Checkout code into the directory
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: tools/defradb.containerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ github.repository_owner }}/defradb:latest
+            ${{ github.repository_owner }}/defradb:${{ github.event.inputs.tag }}
+            ghcr.io/${{ github.repository_owner }}/defradb:latest
+            ghcr.io/${{ github.repository_owner }}/defradb:${{ github.event.inputs.tag }}
+
+  pull-docker-image:
+    name: Pull docker image job
+    runs-on: ubuntu-latest
+    needs: docker-build-push
+
+    strategy:
+      fail-fast: false
+      matrix:
+        image_tag:
+          - ${{ github.repository_owner }}/defradb:latest
+          - ghcr.io/${{ github.repository_owner }}/defradb:latest
+
+    steps:
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Pull Docker image
+        run: docker pull ${{ matrix.image_tag }}
+
+      - name: Test Docker image
+        run: docker run --rm ${{ matrix.image_tag }}
